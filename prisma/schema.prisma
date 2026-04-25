@@ -1,0 +1,652 @@
+// ============================================================================
+// APTUS ERP - Schema PostgreSQL via Prisma
+// ============================================================================
+// Para gerar migrations: npx prisma migrate dev --name init
+// Para abrir GUI do banco: npx prisma studio
+// ============================================================================
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum Role {
+  ADMIN
+  DESIGNER
+  ATENDIMENTO
+  ADMINISTRATIVO
+  EXPEDICAO
+}
+
+enum CustomerType {
+  PF
+  PJ
+}
+
+enum ProductCategory {
+  DTF_TEXTIL
+  DTF_UV
+  INSUMOS
+  FILME
+  TINTA
+  ACESSORIO
+}
+
+enum UnitOfMeasure {
+  M    // metro
+  UN   // unidade
+  KG   // quilograma
+  L    // litro
+}
+
+enum OrderType {
+  VENDA_NOVA
+  RETRABALHO
+}
+
+enum OrderStatus {
+  CRIADO
+  EM_PRODUCAO
+  FINALIZADO
+  CANCELADO
+  RETIRADO
+  ENVIADO
+}
+
+enum ShippingMethod {
+  RETIRADA
+  SEDEX
+  PAC
+  LOGGI
+  OUTRA
+}
+
+enum PaymentStatus {
+  PENDENTE
+  PAGO
+  ATRASADO
+  CANCELADO
+}
+
+enum FinancialType {
+  RECEITA
+  DESPESA
+}
+
+enum InvoiceStatus {
+  PENDENTE
+  EMITIDA
+  REJEITADA
+  CANCELADA
+}
+
+enum WhatsappLogStatus {
+  ENVIADA
+  LIDA
+  FALHOU
+  PENDENTE
+}
+
+// ============================================================================
+// AUTENTICAÇÃO E USUÁRIOS
+// ============================================================================
+
+model User {
+  id            String    @id @default(cuid())
+  name          String
+  email         String    @unique
+  emailVerified DateTime?
+  password      String    // hash bcrypt
+  role          Role      @default(ATENDIMENTO)
+  active        Boolean   @default(true)
+  avatar        String?
+  lastLogin     DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  // Relacionamentos
+  ordersAsDesigner Order[]               @relation("OrderDesigner")
+  statusChanges    OrderStatusHistory[]
+  auditLogs        AuditLog[]
+  passwordResets   PasswordResetToken[]
+
+  @@index([email])
+  @@index([role])
+  @@map("users")
+}
+
+model PasswordResetToken {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  used      Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([token])
+  @@index([userId])
+  @@map("password_reset_tokens")
+}
+
+model AuditLog {
+  id         String   @id @default(cuid())
+  userId     String?
+  action     String   // ex: "CREATE_ORDER", "UPDATE_CUSTOMER", "LOGIN"
+  entityType String?  // ex: "Order", "Customer"
+  entityId   String?
+  metadata   Json?    // dados adicionais (antes/depois)
+  ipAddress  String?
+  userAgent  String?
+  createdAt  DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+  @@map("audit_logs")
+}
+
+// ============================================================================
+// CADASTROS - CLIENTES
+// ============================================================================
+
+model Customer {
+  id           String       @id @default(cuid())
+  type         CustomerType @default(PJ)
+  name         String       // Razão social ou nome completo
+  fantasyName  String?      // Nome fantasia (PJ)
+  document     String       @unique // CPF ou CNPJ
+  email        String?
+  phone        String?
+  whatsapp     String?
+
+  // Endereço
+  zipCode      String?
+  address      String?
+  number       String?
+  complement   String?
+  neighborhood String?
+  city         String?
+  state        String?      @db.Char(2)
+
+  // Dados fiscais
+  stateRegistration String?  // Inscrição Estadual
+  municipalRegistration String? // Inscrição Municipal
+  taxRegime    String?      // Simples / Lucro Presumido / Lucro Real
+
+  notes        String?      @db.Text
+  active       Boolean      @default(true)
+
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+  deletedAt    DateTime?
+
+  orders       Order[]
+  invoices     Invoice[]
+
+  @@index([document])
+  @@index([name])
+  @@index([city, state])
+  @@map("customers")
+}
+
+// ============================================================================
+// CADASTROS - PRODUTOS
+// ============================================================================
+
+model Product {
+  id          String          @id @default(cuid())
+  code        String          @unique // SKU interno
+  name        String
+  description String?         @db.Text
+  category    ProductCategory
+  unit        UnitOfMeasure   @default(UN)
+
+  // Preços
+  cost        Decimal         @default(0) @db.Decimal(12, 2)
+  price       Decimal         @default(0) @db.Decimal(12, 2)
+
+  // Estoque (999 = ilimitado para produtos sob demanda)
+  stock       Int             @default(0)
+  minStock    Int             @default(0)
+
+  // Dados fiscais para NF-e
+  ncm         String?         // Nomenclatura Comum do Mercosul
+  cfop        String?         // Código Fiscal de Operação
+  cest        String?         // Código Especificador da Subst. Tributária
+  origin      Int             @default(0) // 0 = Nacional
+
+  active      Boolean         @default(true)
+
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  deletedAt   DateTime?
+
+  orderItems  OrderItem[]
+
+  @@index([code])
+  @@index([category])
+  @@map("products")
+}
+
+// ============================================================================
+// CADASTROS - FORNECEDORES
+// ============================================================================
+
+model Supplier {
+  id           String   @id @default(cuid())
+  name         String
+  fantasyName  String?
+  document     String?  @unique
+  email        String?
+  phone        String?
+  contact      String?
+  zipCode      String?
+  address      String?
+  city         String?
+  state        String?  @db.Char(2)
+  notes        String?  @db.Text
+  active       Boolean  @default(true)
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("suppliers")
+}
+
+// ============================================================================
+// TRANSPORTADORAS
+// ============================================================================
+
+model Carrier {
+  id              String   @id @default(cuid())
+  name            String
+  type            String   // "correios" | "loggi" | "retirada" | "outra"
+  trackingUrl     String?
+  contractNumber  String?
+  apiCredentials  Json?    // { user, password, etc } - criptografado em prod
+  active          Boolean  @default(true)
+
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@map("carriers")
+}
+
+// ============================================================================
+// FORMAS DE PAGAMENTO
+// ============================================================================
+
+model PaymentMethod {
+  id        String   @id @default(cuid())
+  name      String   @unique // PIX, Cartão Crédito, Boleto, etc
+  active    Boolean  @default(true)
+  order     Int      @default(0) // ordenação na UI
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  payments  Payment[]
+
+  @@map("payment_methods")
+}
+
+// ============================================================================
+// PEDIDOS
+// ============================================================================
+
+model Order {
+  id             String         @id @default(cuid())
+  number         String         @unique // #10042
+  type           OrderType      @default(VENDA_NOVA)
+  refOrderId     String?        // Para retrabalho
+
+  customerId     String
+  designerId     String
+
+  date           DateTime       @default(now())
+  dueDate        DateTime?      // Prazo de entrega
+
+  // Valores
+  subtotal       Decimal        @default(0) @db.Decimal(12, 2)
+  discount       Decimal        @default(0) @db.Decimal(12, 2)
+  addition       Decimal        @default(0) @db.Decimal(12, 2)
+  shippingCost   Decimal        @default(0) @db.Decimal(12, 2)
+  total          Decimal        @default(0) @db.Decimal(12, 2)
+
+  // Métricas
+  totalMeters    Decimal        @default(0) @db.Decimal(10, 2)
+
+  // Envio
+  shippingMethod ShippingMethod @default(RETIRADA)
+  carrierId      String?
+  trackingCode   String?
+  trackingUrl    String?
+  shippedAt      DateTime?
+  deliveredAt    DateTime?
+
+  // Status
+  status         OrderStatus    @default(CRIADO)
+
+  observations   String?        @db.Text
+  internalNotes  String?        @db.Text // notas internas (não vão pro cliente)
+
+  createdAt      DateTime       @default(now())
+  updatedAt      DateTime       @updatedAt
+  deletedAt      DateTime?
+
+  // Relacionamentos
+  customer       Customer             @relation(fields: [customerId], references: [id])
+  designer       User                 @relation("OrderDesigner", fields: [designerId], references: [id])
+  refOrder       Order?               @relation("OrderRetrabalho", fields: [refOrderId], references: [id])
+  retrabalhos    Order[]              @relation("OrderRetrabalho")
+  items          OrderItem[]
+  payments       Payment[]
+  statusHistory  OrderStatusHistory[]
+  whatsappLogs   WhatsappLog[]
+  invoices       Invoice[]
+  attachments    Attachment[]
+
+  @@index([number])
+  @@index([customerId])
+  @@index([designerId])
+  @@index([status])
+  @@index([date])
+  @@map("orders")
+}
+
+model OrderItem {
+  id          String   @id @default(cuid())
+  orderId     String
+  productId   String
+
+  quantity    Decimal  @db.Decimal(10, 2)
+  unitPrice   Decimal  @db.Decimal(12, 2)
+  discount    Decimal  @default(0) @db.Decimal(12, 2)
+  total       Decimal  @db.Decimal(12, 2)
+
+  meters      Decimal  @default(0) @db.Decimal(10, 2) // Para DTF Têxtil
+  notes       String?  @db.Text
+
+  createdAt   DateTime @default(now())
+
+  order       Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  product     Product  @relation(fields: [productId], references: [id])
+
+  @@index([orderId])
+  @@index([productId])
+  @@map("order_items")
+}
+
+model OrderStatusHistory {
+  id           String      @id @default(cuid())
+  orderId      String
+  fromStatus   OrderStatus?
+  toStatus     OrderStatus
+  changedById  String?
+  notes        String?     @db.Text
+
+  createdAt    DateTime    @default(now())
+
+  order        Order       @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  changedBy    User?       @relation(fields: [changedById], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([createdAt])
+  @@map("order_status_history")
+}
+
+// ============================================================================
+// PAGAMENTOS DOS PEDIDOS
+// ============================================================================
+
+model Payment {
+  id              String        @id @default(cuid())
+  orderId         String
+  paymentMethodId String
+
+  amount          Decimal       @db.Decimal(12, 2)
+  status          PaymentStatus @default(PENDENTE)
+
+  dueDate         DateTime?
+  paidAt          DateTime?
+  bankId          String?
+
+  installments    Int           @default(1)
+  installmentNum  Int           @default(1) // ex: 2 de 3
+
+  notes           String?       @db.Text
+
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  order           Order         @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  paymentMethod   PaymentMethod @relation(fields: [paymentMethodId], references: [id])
+  bank            Bank?         @relation(fields: [bankId], references: [id])
+
+  @@index([orderId])
+  @@index([status])
+  @@index([dueDate])
+  @@map("payments")
+}
+
+// ============================================================================
+// FINANCEIRO
+// ============================================================================
+
+model Bank {
+  id            String   @id @default(cuid())
+  name          String   // ex: "Itaú - CC 12345-6"
+  type          String?  // "corrente" | "poupanca" | "carteira_digital" | "caixa"
+  agency        String?
+  account       String?
+  initialBalance Decimal @default(0) @db.Decimal(12, 2)
+  active        Boolean  @default(true)
+
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  payments      Payment[]
+  transactions  FinancialTransaction[]
+
+  @@map("banks")
+}
+
+model FinancialCategory {
+  id        String        @id @default(cuid())
+  name      String
+  type      FinancialType
+  parentId  String?       // categorias hierárquicas
+  active    Boolean       @default(true)
+
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+
+  parent       FinancialCategory?     @relation("CategoryHierarchy", fields: [parentId], references: [id])
+  children     FinancialCategory[]    @relation("CategoryHierarchy")
+  transactions FinancialTransaction[]
+
+  @@unique([name, type])
+  @@map("financial_categories")
+}
+
+model FinancialTransaction {
+  id           String        @id @default(cuid())
+  type         FinancialType
+  description  String
+  categoryId   String?
+  bankId       String?
+
+  amount       Decimal       @db.Decimal(12, 2)
+  status       PaymentStatus @default(PENDENTE)
+
+  date         DateTime      // data competência
+  dueDate      DateTime      // data vencimento
+  paidAt       DateTime?     // data efetivação
+
+  // Vínculos opcionais
+  orderId      String?       // se vinculado a pedido
+  invoiceId    String?       // se vinculado a NF-e
+
+  notes        String?       @db.Text
+
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+
+  category     FinancialCategory? @relation(fields: [categoryId], references: [id])
+  bank         Bank?              @relation(fields: [bankId], references: [id])
+
+  @@index([type])
+  @@index([status])
+  @@index([dueDate])
+  @@index([orderId])
+  @@map("financial_transactions")
+}
+
+// ============================================================================
+// NOTAS FISCAIS
+// ============================================================================
+
+model Invoice {
+  id            String        @id @default(cuid())
+  number        String?       @unique // Numero da NF-e
+  serie         String?       @default("1")
+  orderId       String
+  customerId    String
+
+  status        InvoiceStatus @default(PENDENTE)
+  accessKey     String?       @unique // Chave de acesso 44 dígitos
+  protocol      String?       // Protocolo SEFAZ
+
+  issuedAt      DateTime?
+  cancelledAt   DateTime?
+
+  total         Decimal       @db.Decimal(12, 2)
+
+  xmlUrl        String?       // URL do XML
+  pdfUrl        String?       // URL do DANFE em PDF
+
+  rejectionReason String?     @db.Text
+
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+
+  order         Order         @relation(fields: [orderId], references: [id])
+  customer      Customer      @relation(fields: [customerId], references: [id])
+
+  @@index([orderId])
+  @@index([customerId])
+  @@index([status])
+  @@map("invoices")
+}
+
+// ============================================================================
+// WHATSAPP - TEMPLATES E LOGS
+// ============================================================================
+
+model MessageTemplate {
+  id           String   @id @default(cuid())
+  trigger      String   @unique // ex: "criado", "em_producao", "enviado"
+  triggerLabel String   // "Pedido Criado", "Em Produção"
+  message      String   @db.Text
+  active       Boolean  @default(true)
+
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  whatsappLogs WhatsappLog[]
+
+  @@map("message_templates")
+}
+
+model WhatsappLog {
+  id         String              @id @default(cuid())
+  orderId    String?
+  templateId String?
+
+  phone      String              // Telefone que recebeu
+  message    String              @db.Text // mensagem final enviada
+  trigger    String              // qual gatilho disparou
+
+  status     WhatsappLogStatus   @default(PENDENTE)
+  provider   String?             // "evolution" | "zapi" | etc
+  externalId String?             // id retornado pelo provider
+
+  sentAt     DateTime?
+  readAt     DateTime?
+  errorMessage String?           @db.Text
+
+  createdAt  DateTime            @default(now())
+  updatedAt  DateTime            @updatedAt
+
+  order      Order?              @relation(fields: [orderId], references: [id], onDelete: SetNull)
+  template   MessageTemplate?    @relation(fields: [templateId], references: [id], onDelete: SetNull)
+
+  @@index([orderId])
+  @@index([status])
+  @@index([createdAt])
+  @@map("whatsapp_logs")
+}
+
+// ============================================================================
+// ANEXOS (artes do cliente, comprovantes, etc)
+// ============================================================================
+
+model Attachment {
+  id         String   @id @default(cuid())
+  orderId    String
+  fileName   String
+  fileUrl    String
+  fileSize   Int?
+  mimeType   String?
+  uploadedBy String?
+  category   String?  // "arte" | "comprovante" | "etiqueta" | "outro"
+
+  createdAt  DateTime @default(now())
+
+  order      Order    @relation(fields: [orderId], references: [id], onDelete: Cascade)
+
+  @@index([orderId])
+  @@map("attachments")
+}
+
+// ============================================================================
+// CONFIGURAÇÕES DO SISTEMA
+// ============================================================================
+
+model SystemSetting {
+  key       String   @id // "company_name", "company_cnpj", etc
+  value     String   @db.Text
+  category  String   @default("general") // "general" | "fiscal" | "whatsapp"
+
+  updatedAt DateTime @updatedAt
+
+  @@map("system_settings")
+}
+
+model Integration {
+  id           String   @id @default(cuid())
+  type         String   @unique // "whatsapp_evolution" | "correios" | "loggi" | "focus_nfe"
+  name         String
+  active       Boolean  @default(false)
+  credentials  Json     // criptografado em produção
+  config       Json?
+
+  lastSyncAt   DateTime?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@map("integrations")
+}
